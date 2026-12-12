@@ -33,9 +33,9 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		defer func() { err = bridge.finish(err) }()
 	}
 	baseModel := thinking.ParseSuffix(req.Model).ModelName
-	isCompat, errExpand := e.expandCodexResponsesCompaction(auth, &req, &opts, baseModel)
+	isCompat, errExpand := e.expandCodexResponsesCompaction(ctx, auth, &req, &opts, baseModel)
 	if errExpand != nil {
-		return resp, statusErr{code: http.StatusBadRequest, msg: errExpand.Error()}
+		return resp, compactionExpandError(errExpand)
 	}
 	if e.shouldCompactCompatResponsesTrigger(isCompat, req, opts) {
 		return e.CodexExecutor.executeCodexResponsesCompaction(ctx, auth, req, opts)
@@ -75,6 +75,10 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	}
 	originalTranslated = helps.SetStringIfDifferent(originalTranslated, "model", baseModel)
 	doc := ojson.NewDoc(body)
+	if shouldPreserveFullCodexOpenAIInclude(ctx, auth, baseURL, opts.Headers) {
+		originalTranslated = helps.PreserveCodexOpenAIResponsesInclude(originalTranslated, originalPayload, from)
+		helps.PreserveCodexOpenAIResponsesIncludeDoc(doc, req.Payload, from)
+	}
 	normalizeCodexOutputBudgetDoc(doc)
 	helps.SetStringIfDifferentDoc(doc, "model", baseModel)
 
@@ -96,7 +100,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	ensureWebSearchToolForHistoryDoc(doc, opts.Headers)
 	if !useSIWC {
 		normalizeCodexInstructionsDoc(doc, nativeRequest)
-		if e.cfg == nil || e.cfg.DisableImageGeneration == config.DisableImageGenerationOff {
+		if helps.ResolveCodexDisableImageGenerationMode(e.cfg, auth) == config.DisableImageGenerationOff {
 			checkModel := req.Model
 			if strings.TrimSpace(checkModel) == "" {
 				checkModel = baseModel
@@ -162,6 +166,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 			reporter.SetUpstreamModel(upstreamModel)
 		}
 		reporter.SetTranslatedReasoningEffort(body, to.String())
+		reporter.SetCodexWebsocketMetadata(body)
 		if bridge == nil {
 			wsHeaders = applyCodexWebsocketHeaders(ctx, wsHeaders, auth, apiKey, e.cfg, nativeRequest, opts.Headers)
 		}
@@ -315,6 +320,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		restoreMultiAgentV2 = !multiAgentV2Conflict && optimizeMultiAgentV2
 	}
 
+	effortUpdate := sess.inheritEffort(reporter, body)
 	sessionReceipt := sess.sessionInstructions.Sent(conn, sessionInstructions)
 	bridge.beforeSend(ctx)
 	cliproxyexecutor.MarkUpstreamAttempt(ctx)
@@ -347,6 +353,8 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 				previousConn, previousReadCh := conn, readCh
 				conn = connRetry
 				closer = closerRetry
+				reporter.SetCodexWebsocketMetadata(body)
+				effortUpdate = sess.inheritEffort(reporter, body)
 				if errBind := sess.bindExecutionLifecycle(opts, conn, closer, req.Model); errBind != nil {
 					clearRetryActiveState(sess, previousConn, previousReadCh)
 					unlockSession()
@@ -477,6 +485,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 				reporter.PublishFailure(ctx, streamErr)
 				return resp, streamErr
 			}
+			sess.rememberEffort(payload, effortUpdate)
 			payload = patchCodexCompletedOutput(payload, outputItemsByIndex, outputItemsFallback)
 			if eventType != "response.incomplete" {
 				cacheCodexReasoningReplayFromCompleted(replayScope, payload)

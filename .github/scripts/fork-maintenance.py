@@ -127,6 +127,11 @@ def merge_upstream(fork_sha, upstream_sha):
       paths = []
       details.append(f'Conflict inspection failed: {inspection_error}')
     if paths:
+      # Public check annotations stay readable without access to the run logs.
+      # Keep Git-controlled filenames out of the Actions command channel.
+      print(f'::error title=Fork sync blocked::{len(paths)} conflicting path(s) merging '
+        f'{upstream_sha[:12]} into {fork_sha[:12]}. Resolve both parents as described in FORK.md.',
+        file=sys.stderr)
       details.insert(0, 'Merge stopped: source conflicts require manual integration.')
       details.extend(['Conflicting paths:', *(f'  {json.dumps(path)}' for path in paths),
         'In a clean local checkout, fetch both sources and create an integration branch:',

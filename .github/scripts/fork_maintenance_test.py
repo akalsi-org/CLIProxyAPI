@@ -403,6 +403,29 @@ class GitIntegrationTests(unittest.TestCase):
     self.assertFalse(any(maintenance.UPSTREAM in argv[2] or argv[2] in ('origin', 'upstream')
       for argv in pushes))
 
+  def test_reviewed_conflict_stays_resolved_on_next_sync(self):
+    fork, upstream = self.diverge(conflict=True)
+    self.assertEqual(self.prepare(), 1)
+    self.assertIn('::error title=Fork sync blocked::1 conflicting path', self.stderr.getvalue())
+    (self.root / 'bridge.txt').write_text('fork and upstream\n')
+    self.git('add', 'bridge.txt')
+    self.git('commit', '-m', 'reviewed integration')
+    repaired = self.git('rev-parse', 'HEAD')
+    self.assertEqual(self.git('show', '-s', '--format=%P', repaired), f'{fork} {upstream}')
+    self.assertEqual(self.prepare(), 0, self.stderr.getvalue())
+    self.assertEqual(json.loads(self.state.read_text())['source_sha'], repaired)
+    self.git('switch', 'upstream')
+    (self.root / 'new.txt').write_text('next update\n')
+    self.git('add', 'new.txt')
+    self.git('commit', '-m', 'independent upstream update')
+    following = self.git('rev-parse', 'HEAD')
+    self.git('switch', 'main')
+    self.assertEqual(self.prepare(), 0, self.stderr.getvalue())
+    self.assertEqual(self.git('show', '-s', '--format=%P', 'HEAD'), f'{repaired} {following}')
+    self.assertEqual((self.root / 'bridge.txt').read_text(), 'fork and upstream\n')
+    self.assertEqual((self.root / 'new.txt').read_text(), 'next update\n')
+    self.assertEqual(json.loads(self.state.read_text())['upstream_main_sha'], following)
+
   def test_real_independent_edits_in_one_file_merge_and_commit_cleanly(self):
     middle = ''.join(f'unchanged line {number}\n' for number in range(20))
     base = 'first\n' + middle + 'last\n'

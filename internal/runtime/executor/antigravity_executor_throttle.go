@@ -11,6 +11,7 @@ import (
 
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
@@ -60,14 +61,80 @@ func isAntigravityBareResourceExhausted(statusCode int, body []byte) bool {
 	return decision.kind == antigravity429DecisionFullQuotaExhausted && decision.reason == "resource_exhausted"
 }
 
-// antigravityStatusErr builds the error for an upstream failure. A bare
-// RESOURCE_EXHAUSTED cools only the failed model: until the quota reset when
-// the account quota summary shows the model's group exhausted, and otherwise
-// for a short exponential backoff.
-func (e *AntigravityExecutor) antigravityStatusErr(ctx context.Context, auth *cliproxyauth.Auth, token, model string, statusCode int, body []byte) statusErr {
-	err := newAntigravityStatusErrWithConfig(e.cfg, statusCode, body)
-	if !isAntigravityBareResourceExhausted(statusCode, body) || antigravityCoolingDisabled(auth, e.cfg) {
+func newAntigravityStatusErrWithConfig(cfg *config.Config, statusCode int, body []byte) statusErr {
+	return applyAntigravityCoolingPolicy(cfg, newAntigravityStatusErrWithHeaders(statusCode, nil, body), statusCode, body)
+}
+
+func applyAntigravityCoolingPolicy(cfg *config.Config, err statusErr, statusCode int, body []byte) statusErr {
+	if err.requestScoped || err.requestStop {
+		if statusCode == http.StatusTooManyRequests && err.credentialScoped && err.retryAfter == nil && antigravityHasExplicitCreditsBalanceExhaustedReason(body) {
+			delay := antigravityBareResourceExhaustedCooldown
+			err.retryAfter = &delay
+		}
 		return err
+	}
+	if statusCode != http.StatusTooManyRequests {
+		return err
+	}
+	// A credential-wide hold would also block the opted-in paid fallback.
+	// Preserve upstream scope and reset guidance for the credits scheduler.
+	if antigravityCreditsRetryEnabled(cfg) && err.retryAfter != nil {
+		return err
+	}
+	modelLevelCooling := cfg != nil && cfg.Antigravity.ModelLevelCooling
+	if modelLevelCooling && strings.EqualFold(strings.TrimSpace(ojson.GetBytesNoCopy(body, "error.status").String()), "RESOURCE_EXHAUSTED") {
+		// The opt-in changes scope, not provider reset guidance. Explicit quota
+		// exhaustion remains credential-wide without proven narrower dimensions.
+		explicitQuota := antigravityHasExplicitCreditsBalanceExhaustedReason(body)
+		for _, detail := range ojson.GetBytesNoCopy(body, "error.details").Array() {
+			if detail.Get("@type").String() == "type.googleapis.com/google.rpc.ErrorInfo" &&
+				strings.EqualFold(strings.TrimSpace(detail.Get("reason").String()), "QUOTA_EXHAUSTED") {
+				explicitQuota = true
+				break
+			}
+		}
+		lowerBody := strings.ToLower(string(body))
+		for _, keyword := range antigravityQuotaExhaustedKeywords {
+			if strings.Contains(lowerBody, keyword) {
+				explicitQuota = true
+				break
+			}
+		}
+		err.credentialScoped = explicitQuota
+		if err.retryAfter == nil {
+			delay := antigravityBareResourceExhaustedCooldown
+			err.retryAfter = &delay
+		}
+		return err
+	}
+	if decideAntigravity429(body).kind != antigravity429DecisionFullQuotaExhausted {
+		return err
+	}
+	// Legacy policy holds the credential and supplies missing reset guidance.
+	// The conductor must not retry each model on its one-second ladder.
+	err.credentialScoped = true
+	if err.retryAfter == nil {
+		delay := antigravityBareResourceExhaustedCooldown
+		err.retryAfter = &delay
+	}
+	return err
+}
+
+// Preserve provider reset guidance. Only bare responses need a quota probe.
+func (e *AntigravityExecutor) antigravityUpstreamStatus(ctx context.Context, auth *cliproxyauth.Auth, model string, statusCode int, headers http.Header, body []byte) statusErr {
+	var cfg *config.Config
+	if e != nil {
+		cfg = e.cfg
+	}
+	upstream := newAntigravityStatusErrWithHeaders(statusCode, headers, body)
+	err := applyAntigravityCoolingPolicy(cfg, upstream, statusCode, body)
+	if e == nil || err.requestStop || err.requestScoped || upstream.retryAfter != nil ||
+		!isAntigravityBareResourceExhausted(statusCode, body) || antigravityCoolingDisabled(auth, cfg) {
+		return err
+	}
+	token := ""
+	if auth != nil {
+		token = metaStringValue(auth.Metadata, "access_token")
 	}
 	err.credentialScoped = false
 	if until, exhausted := e.antigravityQuotaExhaustedUntil(ctx, auth, token, model); exhausted {
@@ -105,7 +172,7 @@ func (e *AntigravityExecutor) antigravityQuotaExhaustedUntil(ctx context.Context
 }
 
 func (e *AntigravityExecutor) fetchAntigravityQuotaSummary(ctx context.Context, auth *cliproxyauth.Auth, token string) ([]byte, error) {
-	projectID, _ := e.projectIDForRequest(ctx, auth, token)
+	projectID, _ := e.projectIDForRequest(ctx, auth, token, false)
 	reqBody, errMarshal := json.Marshal(map[string]string{"project": projectID})
 	if errMarshal != nil {
 		return nil, errMarshal

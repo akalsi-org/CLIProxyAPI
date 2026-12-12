@@ -3,9 +3,6 @@
 package watcher
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"os"
 	"reflect"
 	"strings"
 	"time"
@@ -57,7 +54,7 @@ func (w *Watcher) reloadConfigIfChanged() {
 	w.configApplyMu.Lock()
 	defer w.configApplyMu.Unlock()
 
-	data, err := os.ReadFile(w.configPath)
+	data, err := config.ReadConfigFile(w.configPath)
 	if err != nil {
 		log.Errorf("failed to read config file for hash check: %v", err)
 		return
@@ -66,8 +63,7 @@ func (w *Watcher) reloadConfigIfChanged() {
 		log.Debugf("ignoring empty config file write event")
 		return
 	}
-	sum := sha256.Sum256(data)
-	newHash := hex.EncodeToString(sum[:])
+	newHash := config.ComputeSourceHash(data)
 
 	w.clientsMutex.RLock()
 	currentHash := w.lastConfigHash
@@ -79,15 +75,18 @@ func (w *Watcher) reloadConfigIfChanged() {
 	}
 	log.Infof("config file changed, reloading: %s", w.configPath)
 	if w.reloadConfigData(data) {
-		// Record the hash of the bytes that were applied. Do not hash a second
-		// read: a concurrent save can land in between, and its own reload would
-		// then match that hash and skip. If the loader rewrote the file itself,
-		// the resulting change event reloads the rewritten content once.
-		w.clientsMutex.Lock()
+		// Record the applied snapshot. Accept a startup rewrite's hash only if
+		// the current file still matches that known committed snapshot.
 		appliedHash := newHash
-		if w.config != nil && w.config.SourceHash != "" {
-			appliedHash = w.config.SourceHash
+		w.clientsMutex.RLock()
+		committedHash := w.config.SourceHash
+		w.clientsMutex.RUnlock()
+		if committedHash != "" && committedHash != newHash {
+			if current, errRead := config.ReadConfigFile(w.configPath); errRead == nil && config.ComputeSourceHash(current) == committedHash {
+				appliedHash = committedHash
+			}
 		}
+		w.clientsMutex.Lock()
 		w.lastConfigHash = appliedHash
 		w.clientsMutex.Unlock()
 		w.persistConfigAsync()
@@ -95,7 +94,7 @@ func (w *Watcher) reloadConfigIfChanged() {
 }
 
 func (w *Watcher) reloadConfig() bool {
-	data, err := os.ReadFile(w.configPath)
+	data, err := config.ReadConfigFile(w.configPath)
 	if err != nil {
 		log.Errorf("failed to reload config: failed to read config file: %v", err)
 		return false

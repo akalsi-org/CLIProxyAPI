@@ -47,6 +47,8 @@ The canonical key takes precedence, including an explicit empty value.
 Whitespace-only values preserve the existing behavior.
 
 An active override skips project discovery, not normal token acquisition or refresh.
+Only an explicit `default-cli-project` override permits that legacy value in the top-level generation project.
+Upstream placeholder checks still apply to nested projects, parents, and quota headers.
 It changes only the generation envelope's `project` selection.
 It does not change quota-project headers, OAuth identity, endpoints, credits policy, or local cooldowns.
 Google still enforces project authorization and quota.
@@ -80,7 +82,10 @@ The executor therefore treats a bare 429 as follows:
 
 The conductor waits for a hold no longer than `max-retry-interval` and retries within the same request, as `agy` does.
 Set `request-retry` and `max-retry-interval` (for example 3 and 60) to enable that wait; both default to zero.
-Explicit `QUOTA_EXHAUSTED`, credits-balance, and `RATE_LIMIT_EXCEEDED` responses keep their previous handling.
+The bare-response policy requires `RESOURCE_EXHAUSTED` and the “check quota” message without retry guidance.
+Unstructured 429 responses retain upstream classification.
+With paid credits enabled, provider reset hints retain upstream scope so eligible requests can use credits.
+Request-stop errors still block fallback.
 This replaces PR #6335's flat five-minute credential-wide hold for bare responses only.
 
 ## Optional local policy

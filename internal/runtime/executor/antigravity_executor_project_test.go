@@ -35,6 +35,20 @@ func antigravityProjectTestAuth(id string, stored bool) *cliproxyauth.Auth {
 	return auth
 }
 
+func TestAntigravityProjectOverrideDoesNotAuthorizeOtherPlaceholders(t *testing.T) {
+	for _, tc := range []struct{ override, payload string }{
+		{"", `{"project":"default-cli-project"}`},
+		{"default-cli-project", `{"project":"agy-sobi-project"}`},
+		{"default-cli-project", `{"request":{"project":"default-cli-project"}}`},
+		{"default-cli-project", `{"parent":"projects/default-cli-project"}`},
+		{"outside-of-project", `{"project":"outside-of-project"}`},
+	} {
+		if err := validateAntigravityProjectOverride(ojson.NewDocString(tc.payload), tc.override); err == nil {
+			t.Errorf("override %q accepted %s", tc.override, tc.payload)
+		}
+	}
+}
+
 func TestAntigravityProjectOverrideSelection(t *testing.T) {
 	for _, override := range []string{"", " \t\n", " default-cli-project "} {
 		for _, stored := range []bool{false, true} {
@@ -85,7 +99,7 @@ func TestAntigravityProjectOverrideSelection(t *testing.T) {
 		}
 	}
 	var executor *AntigravityExecutor
-	if _, err := executor.projectIDForRequest(context.Background(), nil, ""); err == nil {
+	if _, err := executor.projectIDForRequest(context.Background(), nil, "", false); err == nil {
 		t.Fatal("missing configuration and auth must retain the missing-project error")
 	}
 }
@@ -186,7 +200,7 @@ func TestAntigravityProjectOverridePreparation(t *testing.T) {
 				if req.URL.String() != "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist" {
 					return nil, fmt.Errorf("unexpected acquisition request: %s", req.URL)
 				}
-				return issue6199AntigravityJSONResponse(req, `{"cloudaicompanionProject":"discovered-project"}`), nil
+				return issue6199AntigravityJSONResponse(req, `{"cloudaicompanionProject":"discovered-project","paidTier":{"id":"synthetic-tier"}}`), nil
 			}))
 			updated, err := executor.PrepareRequestAuth(ctx, auth)
 			if err != nil {
@@ -261,6 +275,7 @@ func TestAntigravityProjectOverridePreservesRefreshAndPersistence(t *testing.T) 
 		t.Run(fmt.Sprintf("stored=%v", stored), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				cfg := &config.Config{Antigravity: config.AntigravityConfig{ProjectID: "default-cli-project"}}
+				cfg.QuotaExceeded.AntigravityCredits = true
 				executor := NewAntigravityExecutor(cfg)
 				auth := antigravityProjectTestAuth(t.Name(), stored)
 				delete(auth.Attributes, "base_url")

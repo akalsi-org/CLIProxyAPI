@@ -12,6 +12,9 @@ The `fork-maintenance` GitHub Actions workflow owns synchronization and releases
 It runs hourly at minute 17 UTC and supports manual dispatch.
 GitHub can delay scheduled runs; this schedule is not an execution-time guarantee.
 Workflow concurrency serializes runs without canceling an active publication.
+Queued jobs check out the current fork main when they start, not the earlier event commit.
+If a merge conflicts, the check annotation identifies both commits and the number of conflicting paths.
+Keep both parents in a repair merge so the next run does not replay the conflict.
 The upstream release, Docker, and automatic PR-retarget workflows are disabled through fork repository settings.
 They remain disabled when their source files receive upstream changes.
 

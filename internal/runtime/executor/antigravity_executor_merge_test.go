@@ -19,7 +19,7 @@ func TestAntigravityCoolingPolicyPreservesTOSViolation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			executor := NewAntigravityExecutor(tc.cfg)
-			err := executor.antigravityStatusErr(context.Background(), nil, "", "gemini-pro", http.StatusForbidden, []byte(antigravityTOSBody))
+			err := executor.antigravityUpstreamStatus(context.Background(), nil, "gemini-pro", http.StatusForbidden, nil, []byte(antigravityTOSBody))
 			if err.StatusCode() != http.StatusForbidden || !err.tosViolation || !err.IsCredentialScoped() {
 				t.Fatalf("TOS suspension lost terminal credential scope: %#v", err)
 			}
